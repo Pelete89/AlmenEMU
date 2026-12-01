@@ -18,6 +18,11 @@ y el versionado usa [Semantic Versioning](https://semver.org/lang/es/).
   (`libasan.so`) también informa desde el core cargado con `dlopen()`.
 - Opción CMake `ALMENEMU_BUILD_TESTS` (ON por defecto).
 - Plan de implementación completo en `docs/PLAN.md`.
+- Plan de remediación por fases (`F1`–`F5`) en `docs/REMEDIATION.md`, con la evidencia de cada
+  fase y su orden de ejecución. `F1` queda cerrada en esta entrega.
+- Roadmap hasta v1.0 en `docs/ROADMAP.md`: fusiona el backlog de `PLAN.md`, las fases de
+  `REMEDIATION.md` y los catorce hallazgos de la revisión de 2026-11-30 (`R-01`…`R-14`), añade
+  la tarea `M2.5` (despiece de `Application.cpp`) que no estaba en el plan y fija la estimación.
 - Backlog priorizado, hitos, criterios de release y checklist GPL.
 - Revisión 1.1 del plan: gates alineados, matriz de plataformas/core macOS,
   dependencias entre hitos y decisiones abiertas (ADR).
@@ -33,6 +38,18 @@ y el versionado usa [Semantic Versioning](https://semver.org/lang/es/).
   `video_tests`, 54 comprobaciones) y helpers compartidos en `tests/test_common.h`.
 - El readback del backend se verifica en `host_tests` (RGBA8, cuatro bytes por píxel, alfa
   opaco, tamaño `width * height * 4`); `host_tests` llega a 112 comprobaciones.
+- Métricas de audio en `LibretroHost` (`AudioEnqueuedFrames`, `AudioDroppedFrames`,
+  `AudioErrors`, `AudioQueuedBytes`). Se ven en la consola con `ALMENEMU_LOG_AUDIO=1` y en el
+  panel "Estado" de la UI, donde los frames descartados se marcan en naranja.
+- Presets de CMake por plataforma: cada uno escribe en su propia carpeta (`build-windows/`,
+  `build-linux/`, `build-macos/`), está condicionado al SO del anfitrión y hay `testPresets`.
+  Se añade `linux-asan`, el mismo ajuste que usa el job `sanitize` de la CI.
+- Opción CMake `ALMENEMU_WERROR` (OFF por defecto): convierte los avisos de GNU/Clang en
+  errores. La CI de Linux y el job `sanitize` la activan.
+- Cuatro escenarios más en `host_tests`: `SET_HW_RENDER` con el hardware deshabilitado, un
+  aviso de FBO recrecido que no congela el bucle del core, comandos de entorno con payload
+  `NULL` y el formato de píxel que no sobrevive a un cambio de core. El core simulado los
+  activa con `ALMENEMU_FAKE_ENV_PROBE` y `ALMENEMU_FAKE_PIXEL_FORMAT`.
 
 ### Changed
 
@@ -62,6 +79,14 @@ y el versionado usa [Semantic Versioning](https://semver.org/lang/es/).
 - Normalización de finales de línea con `.gitattributes`.
 - La UI deja de usar `SDL_Renderer`; usa un contexto OpenGL 4.3/4.1/3.3.
 - Vsync desactivado y frame limiter a ~60 Hz para evitar la caída a 30 Hz.
+- El frontend deja de forzar `citra_enable_mouse_touchscreen=enabled`: no entrega
+  `RETRO_DEVICE_POINTER`, así que activar la pantalla táctil del core solo hacía que
+  preguntase por un dispositivo que siempre devuelve 0. Ahora se informa y se respeta el
+  valor por defecto del core.
+- La versión que muestra la app (`--help`, metadatos de SDL y el diálogo "Acerca de") viene de
+  `PROJECT_VERSION` a través de `ALMENEMU_VERSION`; ya no hay tres cadenas `0.1.0` a mano.
+- La CI usa los presets de CMake y las carpetas `build-<plataforma>/`, y el job `sanitize`
+  reutiliza el preset `linux-asan` en lugar de repetir las flags a mano.
 
 ### Fixed
 
@@ -87,6 +112,23 @@ y el versionado usa [Semantic Versioning](https://semver.org/lang/es/).
   empieza en el byte 12; antes se leía fuera del array y la fila salía descolocada.
 - El test de crecimiento en software fija `ALMENEMU_FAKE_GEOMETRY=800x480` antes de cargar el
   juego: heredaba `400x240` del paso anterior y el FBO nunca crecía.
+- `--software` se acata dentro de `SET_HW_RENDER`: antes la opción solo se filtraba por
+  `GET_PREFERRED_HW_RENDER` y `citra_graphics_api`, así que un core que pidiera OpenGL de
+  forma incondicional obtenía un contexto hardware que el frontend había dicho que no quería.
+- `RunFrame()` ya no omite `retro_run()` cuando el `context_reset` diferido falla. Como el
+  backend no limpia el aviso, el bucle del core quedaba congelado el resto de la sesión.
+- Un aviso de FBO recrecido ya no sobrevive a `DestroyHardwareContext()`: pertenecía al
+  contexto que se estaba liberando.
+- Los comandos de entorno que el core manda con `data == nullptr` se rechazan en lugar de
+  desreferenciarse. ASan lo confirmaba con `SEGV` en `GET_SYSTEM_DIRECTORY` (la carga de un
+  core malformado podía tumbar el frontend). Las excepciones del API (`GET_VARIABLE` como
+  sonda de soporte y `SHUTDOWN`) siguen aceptadas.
+- `GET_VARIABLE` con `key == nullptr` escribía en `variable->value` sin comprobar el puntero.
+- `SET_VARIABLES` con payload nulo ya no borra las opciones del core: el API no lo define así,
+  y sí se vacían en `SET_CORE_OPTIONS`/`SET_CORE_OPTIONS_V2`, donde el API sí lo indica.
+- `Initialize()` reinicia el estado del core (`pixel_format_`, `av_info_`, `target_fps_`,
+  `system_info_`, botones analógicos y opciones): al recargar un core sin cerrar la app se
+  heredaba el formato de píxel y la resolución de la sesión anterior.
 
 ## [0.1.0] - 2026-11-10
 

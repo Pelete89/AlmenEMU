@@ -77,11 +77,15 @@ La app crea un contexto **OpenGL 4.3 core** (con fallback a 4.1/3.3) y usa
 ### Fallback software
 
 - El core entrega `XRGB8888`, `RGB565` o `0RGB1555` por `retro_video_refresh`.
-- `OpenGLBackend` los convierte a `0xAARRGGBB` y los sube a la misma textura con
-  `glTexSubImage2D`.
+- `PixelConversion` (en `src/video/PixelConversion`) expande cada formato a bytes RGBA y
+  `OpenGLBackend` los sube a la misma textura con `glTexSubImage2D` y formato `GL_RGBA`.
+  El canal alfa no se usa: el formato interno es `GL_RGBA8` porque `RGB8` está obsoleto
+  en OpenGL 4.3 core.
 - La UI sigue siendo OpenGL; no se usa `SDL_Renderer`.
-- `--software` fuerza `citra_graphics_api=Software`. También se fuerza si el contexto no
-  llega a OpenGL 4.3 (por ejemplo, macOS 4.1 antes de M3).
+- `--software` deshabilita el render hardware en el host: `GET_PREFERRED_HW_RENDER`
+  devuelve `NONE`, se fuerza `citra_graphics_api=Software` y `SET_HW_RENDER` se rechaza si
+  el core insiste. También se fuerza si el contexto no llega a OpenGL 4.3 (por ejemplo,
+  macOS 4.1 antes de M3).
 
 ### Frame pacing
 
@@ -184,9 +188,21 @@ cubre:
 4. Ciclo hardware: `GET_PREFERRED_HW_RENDER`, `context_reset`, `context_destroy` y el orden
    `context_destroy` antes de `retro_unload_game` al cerrar el juego (regresión).
 5. `GET_PREFERRED_HW_RENDER` con el hardware deshabilitado (`--software`).
+6. FBO *grow-only*: tras `SET_GEOMETRY` el `context_reset` va entre frames, no dentro del
+   callback de entorno (regresión).
+7. `SET_HW_RENDER` rechazado cuando el frontend tiene el hardware deshabilitado, aunque el
+   backend soporte OpenGL (regresión).
+8. Un aviso de recrecido pendiente no congela el bucle del core al cambiar de sesión (regresión).
+9. Comandos de entorno recibidos con `data == nullptr`: se rechazan salvo las excepciones
+   documentadas (`GET_VARIABLE`, `SHUTDOWN`), y `RETRO_ENVIRONMENT_SHUTDOWN` cierra la sesión.
+10. El formato de píxel declarado por un core no sobrevive a `Shutdown()` + carga de otro core.
 
-Se registran en CTest como `host_tests` y corren en CI en las tres plataformas. No
-requieren ventana, OpenGL, ROM ni el core de Azahar.
+`tests/test_video.cpp` prueba la lógica pura de `src/video/PixelConversion` (expansión de
+5/6 bits, pitch acolchado, UVs del frame con FBO *grow-only* y rechazo de un readback más
+corto que el frame). Se registra en CTest como `video_tests`.
+
+Ambos se registran en CTest y corren en CI en las tres plataformas, además del job
+`sanitize` (ASan + UBSan en Linux). No requieren ventana, OpenGL, ROM ni el core de Azahar.
 
 ## Empaquetado
 

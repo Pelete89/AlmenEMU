@@ -13,6 +13,8 @@ gestión de biblioteca, opciones del core, audio, mandos y savestates.
 > (job `sanitize`).
 >
 > Plan completo, backlog y criterios de release: [`docs/PLAN.md`](docs/PLAN.md).
+> Orden de ejecución hasta v1.0, con lo que queda bloqueado y qué queda verificable en cada
+> fase: [`docs/ROADMAP.md`](docs/ROADMAP.md).
 
 ![AlmenEMU](docs/screenshot.png)
 
@@ -57,26 +59,28 @@ En macOS: Xcode Command Line Tools y, si usas Ninja, `brew install ninja`.
 ### Windows (MSVC)
 
 ```powershell
-cmake -S . -B build -G "Visual Studio 17 2022" -A x64
-cmake --build build --config Release --parallel
+cmake --preset windows
+cmake --build --preset windows
 ```
 
-El ejecutable queda en `build/Release/AlmenEMU.exe`.
+El ejecutable queda en `build-windows/Release/AlmenEMU.exe`.
 
 ### Linux / macOS
 
 ```bash
-cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
-cmake --build build --parallel
+cmake --preset linux   # o macos
+cmake --build --preset linux --parallel
 ```
 
-El ejecutable queda en `build/AlmenEMU`.
+El ejecutable queda en `build-linux/AlmenEMU` (o `build-macos/AlmenEMU`).
 
-También puedes usar los presets:
+Cada preset escribe su cache en su propia carpeta (`build-windows/`, `build-linux/`,
+`build-macos/`) y está condicionado al SO del anfitrión, así que un cache de Windows ya no
+invalida una compilación en Linux. Si prefieres no usar presets:
 
 ```bash
-cmake --preset windows   # o linux / macos
-cmake --build --preset windows
+cmake -S . -B build-linux -G Ninja -DCMAKE_BUILD_TYPE=Release
+cmake --build build-linux --parallel
 ```
 
 ### Tests
@@ -89,26 +93,26 @@ UVs, orden de filas del readback y política del FBO).
 ```bash
 cmake --preset linux -DALMENEMU_BUILD_TESTS=ON
 cmake --build --preset linux --parallel
-ctest --test-dir build --output-on-failure -C Release
+ctest --test-dir build-linux --output-on-failure -C Release
 ```
 
 Cubren el ciclo de vida software (opciones, vídeo, audio, input y savestates), el rechazo
 de contextos no OpenGL (Vulkan), el fallback software cuando el backend rechaza el render
-hardware, el ciclo `context_reset`/`context_destroy` y el readback RGBA8 del backend. Los
-tests de vídeo verifican la expansión de 5 y 6 bits, el pitch acolchado, el recorte de UVs
-con un FBO *grow-only* y que un readback más corto que el frame se rechaza. En total, 166
-comprobaciones. Se pueden desactivar con `-DALMENEMU_BUILD_TESTS=OFF`.
+hardware, el ciclo `context_reset`/`context_destroy`, el readback RGBA8 del backend, que
+`--software` se respete dentro de `SET_HW_RENDER`, que un payload `NULL` del core no se
+desreferencie y que el formato de píxel no sobreviva a un cambio de core. Los tests de vídeo
+verifican la expansión de 5 y 6 bits, el pitch acolchado, el recorte de UVs
+con un FBO *grow-only* y que un readback más corto que el frame se rechaza. Cada binario
+imprime su total de comprobaciones al terminar. Se pueden desactivar con
+`-DALMENEMU_BUILD_TESTS=OFF`.
 
 Los mismos tests corren en la CI de Linux bajo ASan + UBSan (job `sanitize`), donde el core
 simulado se compila con las mismas flags para que el runtime compartido reporte también desde
 el core cargado con `dlopen()`. Para repetirlos en local:
 
 ```bash
-cmake -S . -B build-asan -G Ninja -DCMAKE_BUILD_TYPE=Debug -DALMENEMU_BUILD_TESTS=ON \
-  -DCMAKE_C_FLAGS="-fsanitize=address,undefined -fno-omit-frame-pointer -g" \
-  -DCMAKE_CXX_FLAGS="-fsanitize=address,undefined,alignment,vptr -fno-omit-frame-pointer -g" \
-  -DCMAKE_EXE_LINKER_FLAGS="-fsanitize=address,undefined" \
-  -DCMAKE_SHARED_LINKER_FLAGS="-fsanitize=address,undefined"
+cmake --preset linux-asan -DALMENEMU_BUILD_TESTS=ON
+cmake --build --preset linux-asan --parallel
 ASAN_OPTIONS=detect_leaks=1:halt_on_error=1:abort_on_error=1 \
   UBSAN_OPTIONS=print_stacktrace=1:halt_on_error=1 \
   ctest --test-dir build-asan --output-on-failure
@@ -124,7 +128,7 @@ python3 scripts/fetch_core.py
 
 El script descarga el último release de Azahar para tu plataforma y deja el core en
 `cores/`. Después vuelve a compilar (la target `copy_cores` lo copia junto al ejecutable)
-o cópialo manualmente a `build/Release/cores/` / `build/cores/`.
+o cópialo manualmente a `build-windows/Release/cores/` / `build-linux/cores/`.
 
 Opción manual:
 

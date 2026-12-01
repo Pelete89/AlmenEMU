@@ -153,7 +153,10 @@ estimaciones de este documento son indicativas, no compromisos de fecha.
 - [x] Captura desde FBO en modo hardware.
 - [x] Medición de FPS real de core y UI.
 - [x] Verificado en Windows: 60 fps de core y 60 Hz de UI con Universal-Updater.
-- [ ] Verificación en Linux (pendiente de CI/VM).
+- [x] Verificado en Linux (2026-12-01, headless): `cmake --preset linux` compila sin avisos con
+      `-DALMENEMU_WERROR=ON`, `ctest` 2/2 y el job equivalente a `sanitize`
+      (`cmake --preset linux-asan`) pasa sin informes de ASan/UBSan. Sin GPU ni ROM: la
+      verificación con juego comercial sigue pendiente de matriz manual.
 
 ### 3.3 Limitaciones conocidas del MVP
 
