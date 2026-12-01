@@ -63,12 +63,15 @@ target_include_directories(AlmenEMU PRIVATE
     third_party/libretro/include
 )
 target_link_libraries(AlmenEMU PRIVATE imgui SDL3::SDL3-static OpenGL::GL ${CMAKE_DL_LIBS})
-target_compile_definitions(AlmenEMU PRIVATE SDL_MAIN_HANDLED)
+target_compile_definitions(AlmenEMU PRIVATE SDL_MAIN_HANDLED ALMENEMU_VERSION="${PROJECT_VERSION}")
 
 if(MSVC)
     target_compile_options(AlmenEMU PRIVATE /W4 /permissive- /utf-8)
 else()
     target_compile_options(AlmenEMU PRIVATE -Wall -Wextra -Wpedantic)
+    if(ALMENEMU_WERROR)
+        target_compile_options(AlmenEMU PRIVATE -Werror)
+    endif()
 endif()
 
 if(APPLE)
@@ -92,6 +95,7 @@ add_custom_target(copy_cores ALL
 # --- Tests -------------------------------------------------------------------
 # Headless integration tests: a fake libretro core plus a stub video backend, so
 # they run in CI without a GPU, a window or a ROM.
+option(ALMENEMU_WERROR "Treat compiler warnings as errors (GNU/Clang only)" OFF)
 option(ALMENEMU_BUILD_TESTS "Build the fake libretro core and the headless host tests" ON)
 
 if(ALMENEMU_BUILD_TESTS)

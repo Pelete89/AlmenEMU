@@ -26,23 +26,31 @@ jobs:
           - name: Linux x86_64
             os: ubuntu-24.04
             preset: linux
-            artifact: build/AlmenEMU
+            build_dir: build-linux
+            # Warnings are only fatal where the toolchain can be checked before
+            # pushing; MSVC and AppleClang emit diagnostics this repo has not triaged.
+            werror: ON
+            artifact: build-linux/AlmenEMU
             artifact_name: AlmenEMU-linux-x86_64
-            run_cmd: ./build/AlmenEMU --help
+            run_cmd: ./build-linux/AlmenEMU --help
           - name: Windows x86_64
             os: windows-2022
             preset: windows
-            artifact: build/Release/AlmenEMU.exe
+            build_dir: build-windows
+            werror: OFF
+            artifact: build-windows/Release/AlmenEMU.exe
             artifact_name: AlmenEMU-windows-x86_64
-            run_cmd: ./build/Release/AlmenEMU.exe --help
+            run_cmd: ./build-windows/Release/AlmenEMU.exe --help
           - name: macOS arm64
             # macos-14 (Sonoma) is fully unsupported since Nov 2026.
             # macos-15 is the current stable image and runs on Apple Silicon.
             os: macos-15
             preset: macos
-            artifact: build/AlmenEMU
+            build_dir: build-macos
+            werror: OFF
+            artifact: build-macos/AlmenEMU
             artifact_name: AlmenEMU-macos-arm64
-            run_cmd: ./build/AlmenEMU --help
+            run_cmd: ./build-macos/AlmenEMU --help
 
     steps:
       - name: Checkout
@@ -93,6 +101,7 @@ jobs:
       - name: Configure
         run: >
           cmake --preset ${{ matrix.preset }} -DALMENEMU_BUILD_TESTS=ON
+          -DALMENEMU_WERROR=${{ matrix.werror }}
           -DFETCHCONTENT_SOURCE_DIR_SDL3=${{ github.workspace }}/deps/sdl3
           -DFETCHCONTENT_SOURCE_DIR_IMGUI=${{ github.workspace }}/deps/imgui
 
@@ -100,7 +109,7 @@ jobs:
         run: cmake --build --preset ${{ matrix.preset }} --parallel
 
       - name: Test (headless host tests)
-        run: ctest --test-dir build --output-on-failure -C Release
+        run: ctest --test-dir ${{ matrix.build_dir }} --output-on-failure -C Release
 
       - name: Smoke test (--help)
         shell: bash
@@ -163,26 +172,22 @@ jobs:
 
       - name: Configure with sanitizers
         run: >
-          cmake --preset linux -DALMENEMU_BUILD_TESTS=ON -DCMAKE_BUILD_TYPE=Debug
+          cmake --preset linux-asan -DALMENEMU_BUILD_TESTS=ON -DALMENEMU_WERROR=ON
           -DFETCHCONTENT_SOURCE_DIR_SDL3=${{ github.workspace }}/deps/sdl3
           -DFETCHCONTENT_SOURCE_DIR_IMGUI=${{ github.workspace }}/deps/imgui
-          "-DCMAKE_C_FLAGS=-fsanitize=address,undefined -fno-omit-frame-pointer -g"
-          "-DCMAKE_CXX_FLAGS=-fsanitize=address,undefined,alignment,vptr -fno-omit-frame-pointer -g"
-          "-DCMAKE_EXE_LINKER_FLAGS=-fsanitize=address,undefined"
-          "-DCMAKE_SHARED_LINKER_FLAGS=-fsanitize=address,undefined"
 
       - name: Build
-        run: cmake --build --preset linux --parallel
+        run: cmake --build --preset linux-asan --parallel
 
       - name: Test under ASan + UBSan
         env:
           ASAN_OPTIONS: detect_leaks=1:halt_on_error=1:abort_on_error=1
           UBSAN_OPTIONS: print_stacktrace=1:halt_on_error=1
-        run: ctest --test-dir build --output-on-failure
+        run: ctest --test-dir build-asan --output-on-failure
 
       - name: Smoke test under ASan
         env:
           ASAN_OPTIONS: detect_leaks=1:halt_on_error=1:abort_on_error=1
           UBSAN_OPTIONS: print_stacktrace=1:halt_on_error=1
         shell: bash
-        run: ./build/AlmenEMU --help
+        run: ./build-asan/AlmenEMU --help
