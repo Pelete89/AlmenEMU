@@ -25,6 +25,23 @@ std::string Trim(std::string value) {
     return value;
 }
 
+// Every environment payload comes from a third-party core, so it must never be
+// dereferenced unchecked. libretro.h lets a core pass NULL data for these commands
+// only; for the rest the payload is required, and SHUTDOWN is the canonical
+// "environ_cb(RETRO_ENVIRONMENT_SHUTDOWN, NULL)" call.
+bool PayloadMayBeNull(unsigned cmd) {
+    switch (cmd) {
+    case RETRO_ENVIRONMENT_SHUTDOWN:
+    case RETRO_ENVIRONMENT_GET_VARIABLE:
+    case RETRO_ENVIRONMENT_SET_VARIABLES:
+    case RETRO_ENVIRONMENT_SET_CORE_OPTIONS:
+    case RETRO_ENVIRONMENT_SET_CORE_OPTIONS_V2:
+        return true;
+    default:
+        return false;
+    }
+}
+
 
 } // namespace
 
@@ -72,6 +89,19 @@ bool LibretroHost::Initialize(LibretroCore& core, const std::filesystem::path& s
     hardware_active_ = false;
     variables_dirty_ = false;
     quit_ = false;
+
+    // Everything below is per-core state. A core that never calls
+    // SET_PIXEL_FORMAT (or that is reloaded after one that did) must not inherit
+    // the previous core's interpretation of the framebuffer.
+    pixel_format_ = RETRO_PIXEL_FORMAT_XRGB8888;
+    av_info_ = retro_system_av_info{};
+    target_fps_ = 60.0;
+    system_info_ = retro_system_info{};
+    core_name_.clear();
+    core_version_.clear();
+    buttons_.fill(false);
+    analog_ = {};
+    last_message_.clear();
 
     s_active = this;
 
@@ -236,12 +266,15 @@ void LibretroHost::RunFrame() {
     // into changes and the resources it created in context_reset() are invalidated.
     // libretro allows the frontend to call context_reset() again for exactly that, and
     // it has to happen between frames: never from inside an environment callback.
-    if (video_ != nullptr && video_->NeedsContextReset()) {
+    //
+    // Only a core that is actually drawing into the framebuffer can be waiting for that
+    // notice, and a failed notice must never skip retro_run(): the flag would stay set
+    // and the core loop would stall for the rest of the session.
+    if (hardware_active_ && video_ != nullptr && video_->NeedsContextReset()) {
         std::string error;
         if (!video_->ContextReset(error)) {
             AddLog("No se pudo avisar al core tras recrecer el FBO: " +
                    (error.empty() ? "sin mensaje de error" : error));
-            return;
         }
         hardware_active_ = video_->IsHardware();
     }
@@ -406,6 +439,11 @@ bool LibretroHost::EnvironmentCallback(unsigned cmd, void* data) {
 }
 
 bool LibretroHost::HandleEnvironment(unsigned cmd, void* data) {
+    if (data == nullptr && !PayloadMayBeNull(cmd)) {
+        AddLog("El core envió un comando de entorno sin payload.");
+        return false;
+    }
+
     switch (cmd) {
     case RETRO_ENVIRONMENT_GET_LOG_INTERFACE: {
         auto* callback = static_cast<retro_log_callback*>(data);
@@ -440,6 +478,14 @@ bool LibretroHost::HandleEnvironment(unsigned cmd, void* data) {
         auto* callback = static_cast<retro_hw_render_callback*>(data);
         if (callback == nullptr) {
             AddLog("El core envió SET_HW_RENDER sin callback.");
+            return false;
+        }
+        // GET_PREFERRED_HW_RENDER is only a hint: a core is free to ignore it and
+        // to ignore its own graphics-API option. --software has to mean something
+        // here too, otherwise the flag only applies to cooperative cores.
+        if (!hardware_enabled_) {
+            AddLog("Render hardware rechazado: está deshabilitado en el frontend "
+                   "(ejecuta sin --software para activarlo).");
             return false;
         }
         // The frontend only implements desktop OpenGL. Reject Vulkan, GLES and
@@ -480,9 +526,19 @@ bool LibretroHost::HandleEnvironment(unsigned cmd, void* data) {
     }
 
     case RETRO_ENVIRONMENT_SET_VARIABLES:
-        ParseVariables(static_cast<const retro_variable*>(data));
+        // The spec makes this call available even with NULL data. Unlike the V1/V2
+        // option structs, NULL is not documented here as "remove all options", so
+        // the existing set is left alone.
+        if (data != nullptr) {
+            ParseVariables(static_cast<const retro_variable*>(data));
+        }
         return true;
     case RETRO_ENVIRONMENT_SET_CORE_OPTIONS:
+        if (data == nullptr) {
+            options_.clear();
+            categories_.clear();
+            return true;
+        }
         ParseCoreOptions(static_cast<const retro_core_option_definition*>(data));
         return true;
     case RETRO_ENVIRONMENT_SET_CORE_OPTIONS_INTL: {
@@ -494,6 +550,11 @@ bool LibretroHost::HandleEnvironment(unsigned cmd, void* data) {
         return false;
     }
     case RETRO_ENVIRONMENT_SET_CORE_OPTIONS_V2:
+        if (data == nullptr) {
+            options_.clear();
+            categories_.clear();
+            return true;
+        }
         ParseCoreOptionsV2(static_cast<const retro_core_options_v2*>(data));
         return true;
     case RETRO_ENVIRONMENT_SET_CORE_OPTIONS_V2_INTL: {
@@ -508,7 +569,16 @@ bool LibretroHost::HandleEnvironment(unsigned cmd, void* data) {
         *static_cast<unsigned*>(data) = 2;
         return true;
     case RETRO_ENVIRONMENT_GET_VARIABLE: {
+        // A core may pass NULL to test whether this call is supported without
+        // looking up any key; the call is still available.
+        if (data == nullptr) {
+            return true;
+        }
         auto* variable = static_cast<retro_variable*>(data);
+        if (variable->key == nullptr) {
+            variable->value = nullptr;
+            return false;
+        }
         const auto it = options_.find(variable->key);
         if (it == options_.end()) {
             variable->value = nullptr;
@@ -871,10 +941,15 @@ void LibretroHost::ConfigureGraphicsApi() {
                (desired == "OpenGL" ? " (hardware)" : " (software)"));
     }
 
+    // No se toca citra_enable_mouse_touchscreen: el host todavía no implementa
+    // RETRO_DEVICE_POINTER ni RETRO_DEVICE_MOUSE, así que activar la pantalla táctil
+    // del core solo le hace consultar un dispositivo que siempre devuelve 0.
+    // Queda registrado para el usuario; la opción real es I-01.
     const auto touch = options_.find("citra_enable_mouse_touchscreen");
-    if (touch != options_.end() && touch->second.current != "enabled") {
-        touch->second.current = "enabled";
-        variables_dirty_ = true;
+    if (touch != options_.end()) {
+        AddLog("El core ofrece pantalla táctil; el frontend aún no entrega "
+               "RETRO_DEVICE_POINTER, así que se deja su valor por defecto (" +
+               touch->second.current + ").");
     }
 }
 
@@ -911,6 +986,9 @@ void LibretroHost::CloseAudio() {
     }
     audio_sample_rate_ = 0;
     audio_error_logged_ = false;
+    audio_enqueued_frames_ = 0;
+    audio_dropped_frames_ = 0;
+    audio_errors_ = 0;
 }
 
 void LibretroHost::QueueAudio(const int16_t* data, size_t frames) {
@@ -922,14 +1000,30 @@ void LibretroHost::QueueAudio(const int16_t* data, size_t frames) {
     const int max_queued = audio_sample_rate_ * bytes_per_frame / 2; // ~500 ms
     const int queued = SDL_GetAudioStreamQueued(audio_stream_);
     if (queued > max_queued) {
+        // The whole batch is dropped today (see F3): counted so the loss is at
+        // least visible in the panel and in the log instead of silent.
+        audio_dropped_frames_ += frames;
         return;
     }
 
     const int bytes = static_cast<int>(frames * bytes_per_frame);
-    if (!SDL_PutAudioStreamData(audio_stream_, data, bytes) && !audio_error_logged_) {
-        audio_error_logged_ = true;
-        AddLog(std::string("Error encolando audio: ") + SDL_GetError());
+    if (!SDL_PutAudioStreamData(audio_stream_, data, bytes)) {
+        ++audio_errors_;
+        if (!audio_error_logged_) {
+            audio_error_logged_ = true;
+            AddLog(std::string("Error encolando audio: ") + SDL_GetError());
+        }
+        return;
     }
+    audio_enqueued_frames_ += frames;
+}
+
+int LibretroHost::AudioQueuedBytes() const {
+    if (audio_stream_ == nullptr) {
+        return 0;
+    }
+    const int queued = SDL_GetAudioStreamQueued(audio_stream_);
+    return queued > 0 ? queued : 0;
 }
 
 std::string LibretroHost::PathToUtf8(const std::filesystem::path& path) {

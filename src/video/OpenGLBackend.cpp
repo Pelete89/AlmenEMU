@@ -142,6 +142,10 @@ bool OpenGLBackend::ContextReset(std::string& error) {
 }
 
 void OpenGLBackend::DestroyHardwareContext() {
+    // A pending grow notice belongs to the context being torn down: the next core
+    // session gets its own context_reset from LoadGame, so the flag must not survive.
+    pending_context_reset_ = false;
+
     if (hardware_callback_ == nullptr) {
         hardware_context_ready_ = false;
         return;

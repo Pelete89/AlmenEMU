@@ -87,6 +87,73 @@ void ResetStats() {
     g_stats.version = fake_core::kStatsVersion;
 }
 
+// ALMENEMU_FAKE_PIXEL_FORMAT=<xrgb8888|rgb565|unset> controls whether the core
+// declares a pixel format in retro_init(). A frontend that keeps the previous
+// core's format would present the next session's frames with the wrong layout.
+void DeclarePixelFormat() {
+    const char* mode = std::getenv("ALMENEMU_FAKE_PIXEL_FORMAT");
+    const std::string name = mode != nullptr ? mode : "xrgb8888";
+    if (name == "unset") {
+        return;
+    }
+
+    retro_pixel_format format = RETRO_PIXEL_FORMAT_XRGB8888;
+    if (name == "rgb565") {
+        format = RETRO_PIXEL_FORMAT_RGB565;
+    }
+
+    ++g_stats.pixel_format_calls;
+    if (g_env(RETRO_ENVIRONMENT_SET_PIXEL_FORMAT, &format)) {
+        ++g_stats.pixel_format_accepted;
+    }
+}
+
+// Sends the environment commands this host handles with a NULL payload. A frontend
+// that dereferences core-provided pointers crashes here instead of returning false,
+// so the counters only mean something when the process is still alive.
+void ProbeNullPayload() {
+    const char* probe = std::getenv("ALMENEMU_FAKE_ENV_PROBE");
+    if (probe == nullptr || std::strcmp(probe, "1") != 0) {
+        return;
+    }
+
+    const unsigned payload_required[] = {
+        RETRO_ENVIRONMENT_GET_SYSTEM_DIRECTORY,
+        RETRO_ENVIRONMENT_GET_SAVE_DIRECTORY,
+        RETRO_ENVIRONMENT_GET_LOG_INTERFACE,
+        RETRO_ENVIRONMENT_SET_PIXEL_FORMAT,
+        RETRO_ENVIRONMENT_GET_CORE_OPTIONS_VERSION,
+        RETRO_ENVIRONMENT_GET_VARIABLE_UPDATE,
+        RETRO_ENVIRONMENT_GET_INPUT_BITMASKS,
+        RETRO_ENVIRONMENT_GET_CAN_DUPE,
+        RETRO_ENVIRONMENT_GET_LANGUAGE,
+    };
+
+    for (const unsigned cmd : payload_required) {
+        ++g_stats.env_null_probes;
+        if (g_env(cmd, nullptr)) {
+            ++g_stats.env_null_unexpected_true;
+        }
+    }
+
+    // Documented exceptions: GET_VARIABLE with NULL is a support probe and must be
+    // accepted, and SHUTDOWN is canonically sent without a payload.
+    if (g_env(RETRO_ENVIRONMENT_GET_VARIABLE, nullptr)) {
+        ++g_stats.env_get_variable_null_true;
+    }
+
+    retro_variable variable{};
+    variable.key = nullptr;
+    variable.value = nullptr;
+    ++g_stats.env_null_key_lookups;
+    if (g_env(RETRO_ENVIRONMENT_GET_VARIABLE, &variable)) {
+        ++g_stats.env_null_key_accepted;
+    }
+
+    // The core asking the frontend to close is sent with data == NULL.
+    g_env(RETRO_ENVIRONMENT_SHUTDOWN, nullptr);
+}
+
 void RETRO_CALLCONV HwContextReset() {
     ++g_stats.context_reset_calls;
 }
@@ -150,6 +217,17 @@ retro_core_option_v2_definition g_definitions[] = {
      nullptr,
      {{"disabled", "Desactivado"}, {"enabled", "Activado"}, {nullptr, nullptr}},
      "disabled"},
+    // Clave real de Azahar. El frontend no debe activarla mientras sea incapaz de
+     // entregar RETRO_DEVICE_POINTER: el core preguntaría por un dispositivo que
+     // siempre devuelve 0.
+    {"citra_enable_mouse_touchscreen",
+     "Pantalla táctil",
+     nullptr,
+     "Reproduce la clave que expone Azahar.",
+     nullptr,
+     nullptr,
+     {{"disabled", "Desactivado"}, {"enabled", "Activado"}, {nullptr, nullptr}},
+     "disabled"},
     {nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, {{nullptr, nullptr}}, nullptr},
 };
 
@@ -196,8 +274,7 @@ RETRO_API void retro_init(void) {
         g_env(RETRO_ENVIRONMENT_SET_CORE_OPTIONS_V2, &g_options);
     }
 
-    retro_pixel_format format = RETRO_PIXEL_FORMAT_XRGB8888;
-    g_env(RETRO_ENVIRONMENT_SET_PIXEL_FORMAT, &format);
+    DeclarePixelFormat();
 }
 
 RETRO_API void retro_deinit(void) {
@@ -258,6 +335,8 @@ RETRO_API void retro_run(void) {
             ++g_stats.scale_2x_seen;
         }
     }
+
+    ProbeNullPayload();
 
     RequestGeometry();
 

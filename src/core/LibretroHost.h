@@ -79,6 +79,13 @@ public:
     const std::string& LastMessage() const { return last_message_; }
     void AddLog(std::string message);
 
+    // Audio queue counters, reset with every OpenAudio(). They make the audio
+    // budget measurable: dropped batches are silent today without them.
+    unsigned long long AudioEnqueuedFrames() const { return audio_enqueued_frames_; }
+    unsigned long long AudioDroppedFrames() const { return audio_dropped_frames_; }
+    unsigned long long AudioErrors() const { return audio_errors_; }
+    int AudioQueuedBytes() const;
+
     // True only when the core requested hardware and the backend accepted it.
     // LoadGame uses it to decide whether context_reset() must run.
     bool HardwareRenderRequested() const { return hw_render_requested_; }
@@ -144,6 +151,9 @@ private:
 
     SDL_AudioStream* audio_stream_ = nullptr;
     int audio_sample_rate_ = 0;
+    unsigned long long audio_enqueued_frames_ = 0;
+    unsigned long long audio_dropped_frames_ = 0;
+    unsigned long long audio_errors_ = 0;
 
     std::deque<std::string> log_;
     std::string last_message_;

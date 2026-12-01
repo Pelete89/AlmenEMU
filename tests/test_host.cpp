@@ -11,6 +11,9 @@
 //     the context_destroy -> retro_unload_game ordering when closing a game
 //   * the framebuffer policy: a grow-only FBO that has to be recreated must be
 //     reported to the core with context_reset on the next frame
+//   * --software enforced inside SET_HW_RENDER, not only at GET_PREFERRED_HW_RENDER
+//   * environment payloads arriving NULL from the core
+//   * per-core state reset: the pixel format must not leak into the next session
 //
 // Usage: almenemu_tests <path-to-fake-libretro-core>
 
@@ -48,6 +51,10 @@ class StubVideo final : public VideoBackend {
 public:
     bool supports_hardware = false;
     bool fail_setup = false;
+    // Models a backend that leaves the grow notice set after releasing the context,
+    // which the host must survive: the core loop may never depend on a flag the
+    // backend owns.
+    bool stale_pending_notice = false;
 
     bool setup_called = false;
     bool context_ready = false;
@@ -133,6 +140,11 @@ public:
         core_callback = nullptr;
         context_ready = false;
         hardware = false;
+        // Same contract as the real backend: a pending grow notice belongs to the
+        // context being released and must not survive into the next core session.
+        if (!stale_pending_notice) {
+            pending_context_reset = false;
+        }
     }
 
     void OnSoftwareFrame(const void* data, unsigned width, unsigned height, size_t pitch,
@@ -302,6 +314,15 @@ void TestSoftwareLifecycle(const fs::path& core_path) {
     }
     Check(fixture->host.Options().find("fake_debug") != fixture->host.Options().end(),
           "falta la opción fake_debug");
+
+    // The host cannot feed RETRO_DEVICE_POINTER yet, so it must not switch the
+    // core's touchscreen on: the core would poll a device that always reads zero.
+    const auto touch = options.find("citra_enable_mouse_touchscreen");
+    Check(touch != options.end(), "falta la opción citra_enable_mouse_touchscreen");
+    if (touch != options.end()) {
+        Check(touch->second.current == "disabled",
+              "el host no debe forzar la pantalla táctil: " + touch->second.current);
+    }
 
     fixture->host.SetOption("fake_video_scale", "2x");
     fixture->host.SetOption("fake_video_scale", "3x"); // invalid: must be ignored
@@ -655,6 +676,233 @@ void TestFramebufferGrowth(const fs::path& core_path) {
     SetEnv("ALMENEMU_FAKE_GEOMETRY", nullptr);
 }
 
+void TestSoftwareFlagBeatsHwRequest(const fs::path& core_path) {
+    std::printf("[7] SET_HW_RENDER respeta el hardware deshabilitado\n");
+    // The core asks for OpenGL unconditionally: it ignores both the GET_PREFERRED_HW_RENDER
+    // hint and its own graphics-API option. The backend *could* do hardware, so the only
+    // thing that can honour --software here is the SET_HW_RENDER handler itself.
+    SetEnv("ALMENEMU_FAKE_HW", "opengl");
+
+    auto fixture = MakeFixture("software-flag", core_path);
+    fixture->video.supports_hardware = true;
+    fixture->host.SetHardwareEnabled(false);
+
+    std::string error;
+    if (!fixture->Init(error)) {
+        Check(false, "no se pudo inicializar el host: " + error);
+        return;
+    }
+    fake_core::Stats* stats = fixture->Stats();
+    if (stats == nullptr) {
+        Check(false, "el core simulado no expone estadísticas");
+        return;
+    }
+
+    Check(fixture->host.LoadGame(fixture->rom, error),
+          "el juego debe seguir cargando en software: " + error);
+    CheckEqual(stats->hw_requested, 1, "peticiones de hardware del core");
+    CheckEqual(stats->hw_accepted, 0, "SET_HW_RENDER debía rechazarse con el hardware off");
+    Check(!fixture->video.setup_called, "el backend no debe recibir la petición");
+    Check(!fixture->host.HardwareRenderRequested(),
+          "una petición rechazada no debe marcarse como aceptada");
+    Check(!fixture->host.IsHardwareActive(), "el render hardware no debía activarse");
+
+    fixture->host.RunFrame();
+    CheckEqual(fixture->video.software_frames, 1, "frames software presentados");
+    CheckEqual(stats->frames, 1, "el core sigue corriendo");
+
+    fixture->host.Shutdown();
+    CheckEqual(stats->deinit_calls, 1, "retro_deinit");
+    fixture->core.Unload();
+    fixture->stats = nullptr;
+}
+
+void TestDeferredResetDoesNotStall(const fs::path& core_path) {
+    std::printf("[8] el aviso de FBO recrecido no congela el bucle del core\n");
+    SetEnv("ALMENEMU_FAKE_HW", "auto");
+    SetEnv("ALMENEMU_FAKE_GEOMETRY", "800x480");
+
+    auto fixture = MakeFixture("deferred-reset", core_path);
+    fixture->video.supports_hardware = true;
+    fixture->host.SetHardwareEnabled(true);
+
+    std::string error;
+    if (!fixture->Init(error)) {
+        Check(false, "no se pudo inicializar el host: " + error);
+        return;
+    }
+    fake_core::Stats* stats = fixture->Stats();
+    if (stats == nullptr) {
+        Check(false, "el core simulado no expone estadísticas");
+        return;
+    }
+
+    Check(fixture->host.LoadGame(fixture->rom, error), "LoadGame falló: " + error);
+    fixture->host.RunFrame();
+    CheckEqual(stats->geometry_calls, 1, "SET_GEOMETRY durante retro_run");
+    Check(fixture->video.NeedsContextReset(), "el FBO recrecido queda pendiente de avisar");
+
+    // Regression: the notice belongs to the hardware session that is ending. If it
+    // survives, the next game (this one in software, with no context_reset to call)
+    // would spend every frame trying to notify a core that never asked for hardware.
+    fixture->host.UnloadGame();
+    Check(!fixture->video.NeedsContextReset(),
+          "el aviso pendiente no debe sobrevivir a context_destroy");
+
+    SetEnv("ALMENEMU_FAKE_HW", "none");
+    Check(fixture->host.LoadGame(fixture->rom, error), "LoadGame (software) falló: " + error);
+    CheckEqual(fixture->video.context_reset_calls, 1, "sin hardware no hay context_reset nuevo");
+
+    fixture->host.RunFrame();
+    fixture->host.RunFrame();
+    CheckEqual(stats->frames, 3, "el bucle del core sigue avanzando tras el cambio de sesión");
+    CheckEqual(fixture->video.software_frames, 2, "frames software presentados");
+
+    fixture->host.Shutdown();
+    CheckEqual(stats->deinit_calls, 1, "retro_deinit");
+    SetEnv("ALMENEMU_FAKE_GEOMETRY", nullptr);
+    fixture->core.Unload();
+    fixture->stats = nullptr;
+
+    // Second half: a backend that keeps the notice set after releasing its context.
+    // The host must not care, otherwise one stale flag freezes retro_run() forever.
+    SetEnv("ALMENEMU_FAKE_HW", "auto");
+    SetEnv("ALMENEMU_FAKE_GEOMETRY", "800x480");
+    auto stale = MakeFixture("deferred-reset-stale", core_path);
+    stale->video.supports_hardware = true;
+    stale->video.stale_pending_notice = true;
+    stale->host.SetHardwareEnabled(true);
+
+    if (!stale->Init(error)) {
+        Check(false, "no se pudo inicializar el host (aviso obsoleto): " + error);
+        return;
+    }
+    fake_core::Stats* stale_stats = stale->Stats();
+    if (stale_stats == nullptr) {
+        Check(false, "el core simulado no expone estadísticas (aviso obsoleto)");
+        return;
+    }
+
+    Check(stale->host.LoadGame(stale->rom, error), "LoadGame falló: " + error);
+    stale->host.RunFrame();
+    stale->host.UnloadGame();
+    Check(stale->video.NeedsContextReset(), "el backend conserva un aviso obsoleto a propósito");
+
+    SetEnv("ALMENEMU_FAKE_HW", "none");
+    Check(stale->host.LoadGame(stale->rom, error), "LoadGame (software) falló: " + error);
+    stale->host.RunFrame();
+    CheckEqual(stale_stats->frames, 2, "un aviso obsoleto no debe congelar el bucle del core");
+    CheckEqual(stale->video.context_reset_calls, 1,
+               "no se avisa context_reset a un core que no pidió hardware");
+    CheckEqual(stale->video.software_frames, 1, "frames software presentados");
+
+    stale->host.Shutdown();
+    SetEnv("ALMENEMU_FAKE_GEOMETRY", nullptr);
+    stale->core.Unload();
+    stale->stats = nullptr;
+}
+
+void TestEnvironmentNullPayloads(const fs::path& core_path) {
+    std::printf("[9] payloads NULL del core no se desreferencian\n");
+    SetEnv("ALMENEMU_FAKE_HW", "none");
+    SetEnv("ALMENEMU_FAKE_ENV_PROBE", "1");
+
+    auto fixture = MakeFixture("env-null", core_path);
+    fixture->video.supports_hardware = false;
+    fixture->host.SetHardwareEnabled(false);
+
+    std::string error;
+    if (!fixture->Init(error)) {
+        Check(false, "no se pudo inicializar el host: " + error);
+        return;
+    }
+    fake_core::Stats* stats = fixture->Stats();
+    if (stats == nullptr) {
+        Check(false, "el core simulado no expone estadísticas");
+        return;
+    }
+
+    Check(fixture->host.LoadGame(fixture->rom, error), "LoadGame falló: " + error);
+    fixture->host.RunFrame();
+
+    CheckEqual(stats->env_null_probes, 9, "comandos enviados sin payload");
+    CheckEqual(stats->env_null_unexpected_true, 0,
+               "un comando que escribe en data no puede aceptarse sin payload");
+    CheckEqual(stats->env_get_variable_null_true, 1,
+               "GET_VARIABLE(NULL) es una sonda de soporte y debe devolver true");
+    CheckEqual(stats->env_null_key_lookups, 1, "consultas con clave nula");
+    CheckEqual(stats->env_null_key_accepted, 0, "una clave nula no puede resolverse");
+    Check(fixture->host.ShouldQuit(), "SHUTDOWN se envía sin payload y debe aceptarse");
+
+    SetEnv("ALMENEMU_FAKE_ENV_PROBE", nullptr);
+    fixture->host.Shutdown();
+    fixture->core.Unload();
+    fixture->stats = nullptr;
+}
+
+void TestPixelFormatDoesNotLeak(const fs::path& core_path) {
+    std::printf("[10] el formato de píxel no sobrevive a un cambio de core\n");
+    SetEnv("ALMENEMU_FAKE_HW", "none");
+    SetEnv("ALMENEMU_FAKE_PIXEL_FORMAT", "rgb565");
+
+    auto fixture = MakeFixture("pixel-format", core_path);
+    fixture->video.supports_hardware = false;
+    fixture->host.SetHardwareEnabled(false);
+
+    std::string error;
+    if (!fixture->Init(error)) {
+        Check(false, "no se pudo inicializar el host: " + error);
+        return;
+    }
+    fake_core::Stats* stats = fixture->Stats();
+    if (stats == nullptr) {
+        Check(false, "el core simulado no expone estadísticas");
+        return;
+    }
+
+    Check(fixture->host.LoadGame(fixture->rom, error), "LoadGame falló: " + error);
+    fixture->host.RunFrame();
+    Check(stats->pixel_format_calls == 1 && stats->pixel_format_accepted == 1,
+          "el core debía declarar RGB565");
+    Check(fixture->video.last_format == RETRO_PIXEL_FORMAT_RGB565,
+          "el backend debe recibir RGB565");
+
+    // Same host and backend, a core session that never declares a format: it must
+    // fall back to the libretro default, not inherit RGB565 from the previous core.
+    fixture->host.Shutdown();
+    fixture->core.Unload();
+    SetEnv("ALMENEMU_FAKE_PIXEL_FORMAT", "unset");
+
+    if (!fixture->core.Load(fixture->core_path, error)) {
+        Check(false, "no se pudo recargar el core: " + error);
+        SetEnv("ALMENEMU_FAKE_PIXEL_FORMAT", nullptr);
+        return;
+    }
+    fake_core::Stats* reloaded = fixture->Stats();
+    if (reloaded == nullptr) {
+        Check(false, "el core recargado no expone estadísticas");
+        SetEnv("ALMENEMU_FAKE_PIXEL_FORMAT", nullptr);
+        return;
+    }
+
+    fixture->host.SetVideoBackend(&fixture->video);
+    fixture->host.SetHardwareEnabled(false);
+    Check(fixture->host.Initialize(fixture->core, fixture->root / "system",
+                                   fixture->root / "saves", error),
+          "Initialize tras recargar falló: " + error);
+
+    Check(fixture->host.LoadGame(fixture->rom, error), "LoadGame (recargado) falló: " + error);
+    fixture->host.RunFrame();
+    CheckEqual(reloaded->pixel_format_calls, 0, "el segundo core no declara formato");
+    Check(fixture->video.last_format == RETRO_PIXEL_FORMAT_XRGB8888,
+          "el formato debe volver al valor por defecto de libretro");
+
+    SetEnv("ALMENEMU_FAKE_PIXEL_FORMAT", nullptr);
+    fixture->host.Shutdown();
+    fixture->core.Unload();
+    fixture->stats = nullptr;
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -682,6 +930,10 @@ int main(int argc, char** argv) {
     TestHardwareLifecycle(core_path);
     TestPreferredHardwareDisabled(core_path);
     TestFramebufferGrowth(core_path);
+    TestSoftwareFlagBeatsHwRequest(core_path);
+    TestDeferredResetDoesNotStall(core_path);
+    TestEnvironmentNullPayloads(core_path);
+    TestPixelFormatDoesNotLeak(core_path);
 
     SDL_Quit();
 
