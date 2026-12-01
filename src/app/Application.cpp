@@ -96,7 +96,7 @@ int Application::Run(int argc, char** argv) {
     for (int i = 1; i < argc; ++i) {
         const std::string argument = argv[i];
         if (argument == "--help" || argument == "-h") {
-            std::printf("AlmenEMU 0.1.0\n"
+            std::printf("AlmenEMU " ALMENEMU_VERSION "\n"
                         "Uso: AlmenEMU [--core <ruta>] [--software] [juego]\n\n"
                         "  --core <ruta>  Core libretro (azahar_libretro.dll/.so/.dylib)\n"
                         "  --software     Fuerza el renderer software del core\n"
@@ -229,7 +229,7 @@ bool Application::CreateWindowAndContext(std::string& error) {
 }
 
 bool Application::Init() {
-    SDL_SetAppMetadata("AlmenEMU", "0.1.0", "com.almenemu.app");
+    SDL_SetAppMetadata("AlmenEMU", ALMENEMU_VERSION, "com.almenemu.app");
 
     if (!SDL_Init(SDL_INIT_VIDEO | SDL_INIT_AUDIO | SDL_INIT_GAMEPAD)) {
         std::fprintf(stderr, "No se pudo inicializar SDL: %s\n", SDL_GetError());
@@ -440,6 +440,13 @@ void Application::MainLoop() {
             core_fps_ = static_cast<double>(core_frames_) / fps_delta;
             if (SDL_getenv("ALMENEMU_LOG_FPS") != nullptr) {
                 SDL_Log("FPS UI: %.2f | core: %.2f", ui_fps_, core_fps_);
+            }
+            // The audio queue drops whole batches today, so the loss has to be
+            // countable to be diagnosable (PLAN.md §9.4: < 1 underrun/min).
+            if (SDL_getenv("ALMENEMU_LOG_AUDIO") != nullptr) {
+                SDL_Log("Audio: encolados %llu | descartados %llu | errores %llu | cola %d B",
+                        host_.AudioEnqueuedFrames(), host_.AudioDroppedFrames(),
+                        host_.AudioErrors(), host_.AudioQueuedBytes());
             }
             fps_frames_ = 0;
             core_frames_ = 0;
@@ -1248,6 +1255,15 @@ void Application::DrawSidePanel() {
                             video_ != nullptr ? video_->FrameHeight() : 0);
                 ImGui::Text("Aspecto: %.3f", host_.AspectRatio());
                 ImGui::Text("Render: %s", video_ != nullptr ? video_->Name() : "sin backend");
+                const unsigned long long dropped = host_.AudioDroppedFrames();
+                if (dropped > 0) {
+                    ImGui::TextColored(ImVec4(1.0f, 0.75f, 0.2f, 1.0f),
+                                       "Audio: %llu muestras encoladas, %llu descartadas",
+                                       host_.AudioEnqueuedFrames(), dropped);
+                } else {
+                    ImGui::Text("Audio: %llu muestras encoladas",
+                                host_.AudioEnqueuedFrames());
+                }
                 if (!renderer_info_.empty()) {
                     ImGui::TextWrapped("Driver: %s", renderer_info_.c_str());
                 }
@@ -1383,7 +1399,7 @@ void Application::DrawAboutPopup() {
         return;
     }
 
-    ImGui::TextUnformatted("AlmenEMU 0.1.0");
+    ImGui::TextUnformatted("AlmenEMU " ALMENEMU_VERSION);
     ImGui::TextDisabled("Frontend libretro para emulación de Nintendo 3DS");
     if (video_ != nullptr) {
         ImGui::Text("Render: %s", video_->Name());
