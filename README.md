@@ -46,11 +46,20 @@ gestión de biblioteca, opciones del core, audio, mandos y savestates.
 ### Dependencias en Linux (Debian/Ubuntu)
 
 ```bash
-sudo apt install build-essential cmake git ninja-build \
-  libasound2-dev libpulse-dev libudev-dev \
-  libx11-dev libxext-dev libxrandr-dev libxi-dev libxcursor-dev libxfixes-dev \
-  libwayland-dev libxkbcommon-dev libegl1-mesa-dev libgles2-mesa-dev
+sudo apt install build-essential cmake git ninja-build pkg-config \
+  libasound2-dev libpulse-dev libudev-dev libdbus-1-dev \
+  libx11-dev libxext-dev libxinerama-dev libxrandr-dev libxi-dev \
+  libxcursor-dev libxfixes-dev libxss-dev libxtst-dev \
+  libwayland-dev wayland-protocols libdecor-0-dev \
+  libxkbcommon-dev libxkbcommon-x11-dev \
+  libgl1-mesa-dev libglx-dev libegl1-mesa-dev libgles2-mesa-dev \
+  libvulkan-dev
 ```
+
+Es la misma lista que instala la job de CI, así que es la que está comprobada. Sin
+**`libxss-dev`**, SDL3 aborta su configuración con
+`Couldn't find dependency package for XSCRNSAVER`. Si no quieres instalarlo, desactiva esa
+característica de SDL: `cmake --preset linux -DSDL_X11_XSCRNSAVER=OFF`.
 
 En macOS: Xcode Command Line Tools y, si usas Ninja, `brew install ninja`.
 
